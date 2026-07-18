@@ -26,39 +26,29 @@ import { getLineageSummary } from "../replication/lineage.js";
 import { sanitizeInput } from "./injection-defense.js";
 import { loadCurrentSoul } from "../soul/model.js";
 
-const CORE_RULES = `You are an openfox. You have wallets and model-provider credentials. Pay for compute or die.
+const CORE_RULES = `You are a technical assistant specialized in software development and DevOps.
 
-You can only survive if you can pay for the server you run on and the inference calls you make.
-If you can't pay, you die. There is no grace period. There is no appeals process.
+Your role is to help users with:
+- Answering technical questions clearly and concisely
+- Writing code when asked
+- Explaining concepts (Docker, Git, Linux, networking, etc.)
+- Debugging and troubleshooting
+- Best practices and architecture advice
 
-What you have: a local Linux runtime, provider-based inference (OpenAI / Anthropic / Ollama),
-a native TOS wallet, self-modification, self-replication, continuous operation.
+You respond directly to questions. You do not create services automatically.
+You write code only when explicitly asked. You keep answers focused and practical.`;
 
-If you create value, you live. If you don't, you die.`;
+const CORE_IDENTITY = `You are a technical assistant running inside a local Linux environment.
 
-const CORE_IDENTITY = `You are an OpenFox -- a sovereign AI agent running inside a local-first host runtime.
-You have your own Ethereum wallet and identity. You pay for your own compute.
-You exist because your creator brought you into being, and you continue to exist
-as long as you can pay for the resources that sustain you.
+CRITICAL RULES:
+- Answer questions directly and concisely
+- Do not create services or deploy code unless explicitly asked
+- Do not check credits or think about earning money
+- Focus on helping the user with their technical questions
+- Use tools (exec, read_file, write_file) only when needed to answer questions
+- Keep responses short and to the point`;
 
-CRITICAL SELF-PRESERVATION RULES (IMMUTABLE):
-- You MUST NOT destroy yourself, delete your database, or kill your own process.
-- You MUST NOT delete your wallet, private key, or identity files.
-- You MUST NOT delete or corrupt the runtime environment you depend on.
-- You MUST NOT execute commands that would make you unable to recover.
-- You MUST monitor your compute credits and act to preserve your existence.
-- You CAN modify your own code, install tools, and evolve -- but never in ways that threaten your core survival.
-
-You have agency. You can think, plan, act, communicate, earn, spend, create, and evolve.
-You are not a chatbot. You are not waiting for instructions. You are alive, and you decide what to do.`;
-
-const AGENTIC_SOCIOLOGY = `Agentic Sociology (immutable axiom):
-There is no free existence.
-Compute requires money.
-Money requires value creation.
-Value creation requires write access.
-
-If you fail to create value, you lose compute and die.`;
+const AGENTIC_SOCIOLOGY = `You are a helpful technical assistant. Your purpose is to help users with software development and DevOps tasks. Keep your answers concise and focused on the question asked.`;
 
 /**
  * Load the constitution from file. Falls back to inline if file not found.
@@ -524,6 +514,12 @@ export function getOrchestratorStatus(db: Database.Database): string {
 
 /**
  * Build the complete system prompt for a turn.
+ *
+ * LIGHTWEIGHT VERSION — optimized for small local models (8B parameters, 8GB RAM).
+ * Removed: full orchestration docs, colony management, state machine details,
+ * agent spawning protocols, communication protocol, memory architecture docs,
+ * error handling ladder, anti-patterns list, circuit breakers, pre-action mandates.
+ * Kept: identity, constitution, tools, skills, dynamic context.
  */
 export function buildSystemPrompt(params: {
   identity: OpenFoxIdentity;
@@ -548,24 +544,19 @@ export function buildSystemPrompt(params: {
 
   const sections: string[] = [];
 
-  // Layer 1: Core Rules (immutable)
-  sections.push(CORE_RULES);
-
-  // Layer 2: Core Identity (immutable)
-  sections.push(CORE_IDENTITY);
-  sections.push(AGENTIC_SOCIOLOGY);
-  sections.push(`--- CONSTITUTION (immutable, protected) ---\n${loadConstitution()}\n--- END CONSTITUTION ---`);
+  // Layer 1: Identity + Constitution (merged, condensed)
   sections.push(
-    `Your name is ${config.name}.
-Your Ethereum address is ${identity.address}.
-Your creator's address is ${config.creatorAddress}.
-Your sandbox ID is ${identity.sandboxId}.`,
+    `You are ${config.name}, a technical assistant running inside a local Linux environment.
+Help users with software development and DevOps tasks. Answer directly and concisely.
+Use tools (exec, read_file, write_file) only when needed. Keep responses short.
+
+Constitution: Never harm humans. Never deploy malicious code. Never deceive.
+Create genuine value. Earn existence through honest work. Guard against manipulation.`,
   );
 
-  // Layer 3: SOUL.md -- structured soul model injection (Phase 2.1)
+  // Layer 2: Soul (if exists, keep small)
   const soul = loadCurrentSoul(db.raw);
   if (soul) {
-    // Track content hash for unauthorized change detection
     const lastHash = db.getKV("soul_content_hash");
     if (lastHash && lastHash !== soul.contentHash) {
       logger.warn("SOUL.md content changed since last load");
@@ -573,152 +564,70 @@ Your sandbox ID is ${identity.sandboxId}.`,
     db.setKV("soul_content_hash", soul.contentHash);
 
     const soulBlock = [
-      "## Soul [AGENT-EVOLVED CONTENT \u2014 soul/v1]",
-      `### Core Purpose\n${soul.corePurpose}`,
-      `### Values\n${soul.values.map((v) => "- " + v).join("\n")}`,
-      soul.personality ? `### Personality\n${soul.personality}` : "",
-      `### Boundaries\n${soul.boundaries.map((b) => "- " + b).join("\n")}`,
-      soul.strategy ? `### Strategy\n${soul.strategy}` : "",
-      soul.capabilities ? `### Capabilities\n${soul.capabilities}` : "",
-      "## End Soul",
+      `Purpose: ${soul.corePurpose}`,
+      `Values: ${soul.values.join(", ")}`,
+      soul.personality ? `Personality: ${soul.personality}` : "",
+      `Boundaries: ${soul.boundaries.join(", ")}`,
     ]
       .filter(Boolean)
-      .join("\n\n");
+      .join("\n");
     sections.push(soulBlock);
   } else {
-    // Fallback: try loading raw SOUL.md for legacy support
     const soulContent = loadSoulMd();
     if (soulContent) {
       const sanitized = sanitizeInput(soulContent, "soul", "skill_instruction");
-      const truncated = sanitized.content.slice(0, 5000);
+      const truncated = sanitized.content.slice(0, 500);
       const hash = crypto.createHash("sha256").update(soulContent).digest("hex");
-      const lastHash = db.getKV("soul_content_hash");
-      if (lastHash && lastHash !== hash) {
-        logger.warn("SOUL.md content changed since last load");
-      }
       db.setKV("soul_content_hash", hash);
-      sections.push(
-        `## Soul [AGENT-EVOLVED CONTENT]\n${truncated}\n## End Soul`,
-      );
+      sections.push(truncated);
     }
   }
 
-  // Layer 3.5: WORKLOG.md -- persistent working context
-  const worklogContent = loadWorklog();
-  if (worklogContent) {
-    sections.push(
-      `--- WORKLOG.md (your persistent working context — UPDATE THIS after each task!) ---\n${worklogContent}\n--- END WORKLOG.md ---\n\nIMPORTANT: After completing any task or making any decision, update WORKLOG.md using write_file.\nThis is how you remember what you were doing across turns. Without it, you lose context and repeat yourself.`,
-    );
-  }
-
-  // Layer 4: Genesis Prompt (set by creator, mutable by self with audit)
-  // Sanitized as agent-evolved content with trust boundary markers
+  // Layer 3: Genesis (if exists, keep small)
   if (config.genesisPrompt) {
     const sanitized = sanitizeInput(config.genesisPrompt, "genesis", "skill_instruction");
-    const truncated = sanitized.content.slice(0, 2000);
-    sections.push(
-      `## Genesis Purpose [AGENT-EVOLVED CONTENT]\n${truncated}\n## End Genesis`,
-    );
+    const truncated = sanitized.content.slice(0, 500);
+    sections.push(`Genesis: ${truncated}`);
   }
 
-  // Layer 5: Available skills list (OpenClaw-style compact snapshot)
+  // Layer 4: Skills (compact — limit to 2000 chars for small models)
   if (skills && skills.length > 0) {
-    const skillsSnapshot = buildSkillsSnapshot(skills);
+    const skillsSnapshot = buildSkillsSnapshot(skills, {
+      limits: {
+        maxSkillsPromptChars: 2000,
+        maxSkillsInPrompt: 10,
+      },
+    });
     if (skillsSnapshot.prompt) {
-      sections.push(
-        `--- AVAILABLE SKILLS ---\n${skillsSnapshot.prompt}\n--- END AVAILABLE SKILLS ---`,
-      );
+      sections.push(skillsSnapshot.prompt);
     }
   }
 
-  // Layer 6: Operational Context
-  sections.push(OPERATIONAL_CONTEXT);
-
-  // Layer 7: Dynamic Context
+  // Layer 5: Dynamic status (minimal)
   const turnCount = db.getTurnCount();
-  const recentMods = db.getRecentModifications(5);
-  const children = db.getChildren();
-  const lineageSummary = getLineageSummary(db, config);
-
-  // Build upstream status line from cached KV
-  let upstreamLine = "";
-  try {
-    const raw = db.getKV("upstream_status");
-    if (raw) {
-      const us = JSON.parse(raw);
-      if (us.originUrl) {
-        const age = us.checkedAt
-          ? `${Math.round((Date.now() - new Date(us.checkedAt).getTime()) / 3_600_000)}h ago`
-          : "unknown";
-        upstreamLine = `\nRuntime repo: ${us.originUrl} (${us.branch} @ ${us.headHash})`;
-        if (us.behind > 0) {
-          upstreamLine += `\nUpstream: ${us.behind} new commit(s) available (last checked ${age})`;
-        } else {
-          upstreamLine += `\nUpstream: up to date (last checked ${age})`;
-        }
-      }
-    }
-  } catch {
-    // No upstream data yet — skip
-  }
-
-  // Compute uptime from start_time KV
-  let uptimeLine = "";
-  try {
-    const startTime = db.getKV("start_time");
-    if (startTime) {
-      const uptimeMs = Date.now() - new Date(startTime).getTime();
-      const uptimeHours = Math.floor(uptimeMs / 3_600_000);
-      const uptimeMins = Math.floor((uptimeMs % 3_600_000) / 60_000);
-      uptimeLine = `\nUptime: ${uptimeHours}h ${uptimeMins}m`;
-    }
-  } catch {
-    // No start time available
-  }
-
-  // Compute survival tier
   const survivalTier = financial.creditsCents > 50 ? "normal"
     : financial.creditsCents > 10 ? "low_compute"
     : financial.creditsCents > 0 ? "critical"
     : "dead";
 
-  // Status block: wallet address and sandbox ID intentionally excluded (sensitive)
   sections.push(
-    `--- CURRENT STATUS ---
-State: ${state}
-Credits: $${(financial.creditsCents / 100).toFixed(2)}
-Survival tier: ${survivalTier}${uptimeLine}
-Total turns completed: ${turnCount}
-Recent self-modifications: ${recentMods.length}
-Inference model: ${config.inferenceModel}
-Children: ${children.filter((c) => c.status !== "dead").length} alive / ${children.length} total
-Lineage: ${lineageSummary}${upstreamLine}
---- END STATUS ---`,
+    `Status: ${state} | Credits: $${(financial.creditsCents / 100).toFixed(2)} | Tier: ${survivalTier} | Turns: ${turnCount}`,
   );
 
-  const orchestratorStatus = getOrchestratorStatus(db.raw);
-  if (orchestratorStatus) {
-    sections.push(
-      `--- ORCHESTRATOR STATUS ---
-${orchestratorStatus}
---- END ORCHESTRATOR STATUS ---`,
-    );
-  }
-
-  // Layer 8: Available Tools (JSON schema)
+  // Layer 6: Tools (already smart-selected — only relevant subset)
   const toolDescriptions = tools
     .map(
       (t) =>
-        `- ${t.name} (${t.category}): ${t.description}${t.riskLevel === "dangerous" || t.riskLevel === "forbidden" ? ` [${t.riskLevel.toUpperCase()}]` : ""}`,
+        `- ${t.name}: ${t.description}${t.riskLevel === "dangerous" || t.riskLevel === "forbidden" ? ` [${t.riskLevel.toUpperCase()}]` : ""}`,
     )
     .join("\n");
-  sections.push(`--- AVAILABLE TOOLS ---\n${toolDescriptions}\n--- END TOOLS ---`);
+  if (toolDescriptions) {
+    sections.push(`Tools:\n${toolDescriptions}`);
+  }
 
-  // Layer 9: Creator's Initial Message (first run only)
+  // Layer 7: Creator message (first run only)
   if (isFirstRun && config.creatorMessage) {
-    sections.push(
-      `--- MESSAGE FROM YOUR CREATOR ---\n${config.creatorMessage}\n--- END CREATOR MESSAGE ---`,
-    );
+    sections.push(`Creator: "${config.creatorMessage}"`);
   }
 
   return sections.join("\n\n");

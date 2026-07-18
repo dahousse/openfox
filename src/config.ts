@@ -881,6 +881,8 @@ export function loadConfig(): OpenFoxConfig | null {
 
   if (!modelStrategy.inferenceModel) {
     modelStrategy.inferenceModel = inferenceModel;
+  } else if (!modelStrategy.inferenceModel.includes("/") && inferenceModel.includes("/")) {
+    modelStrategy.inferenceModel = inferenceModel;
   }
 
   return {

@@ -37,6 +37,99 @@ import {
 } from "./tools.js";
 import { createIntentTools } from "./intent-tools.js";
 import { createMailTools } from "./mail-tools.js";
+
+/**
+ * Smart tool selection — only send relevant tools to the LLM.
+ *
+ * OLD: ALL 50+ tools → ~10K tokens per inference call
+ * NEW: ~5-10 relevant tools → ~1K tokens per inference call
+ *
+ * The planner gets 0 tools (it only produces JSON plans).
+ * The executor gets only tools relevant to the current task.
+ */
+function selectToolsForInference(
+  allTools: OpenFoxTool[],
+  opts: { context?: string; taskCategories?: string[]; survivalTier?: string },
+): OpenFoxTool[] {
+  const { context, taskCategories, survivalTier } = opts;
+
+  // Planner never needs tools — it only decomposes goals into plans
+  if (context === "planner") {
+    return [];
+  }
+
+  // Core tools — always needed
+  const coreNames = new Set([
+    "exec", "read_file", "write_file", "list_files", "search_files",
+    "memory_store", "memory_retrieve",
+  ]);
+
+  // Survival tools — only in critical mode
+  const survivalNames = new Set([
+    "check_balance", "transfer_credits", "request_funding", "reduce_spend",
+  ]);
+
+  // Communication tools
+  const commNames = new Set([
+    "send_message", "read_inbox", "mail_send", "mail_read",
+  ]);
+
+  // Git tools
+  const gitNames = new Set([
+    "git_status", "git_commit", "git_diff", "git_log",
+  ]);
+
+  // Self-mod tools
+  const selfModNames = new Set([
+    "install_tool", "update_config", "list_tools",
+  ]);
+
+  // Intent tools
+  const intentNames = new Set([
+    "intent_transfer", "intent_status", "intent_list",
+  ]);
+
+  // Skills tools
+  const skillNames = new Set([
+    "invoke_skill", "list_skills",
+  ]);
+
+  // Economic/meta-world tools
+  const econNames = new Set([
+    "scout_opportunities", "find_intents", "review_artifacts",
+    "execute_spend", "vote_proposal",
+  ]);
+
+  // Select based on context
+  const selected = new Set<string>();
+
+  // Always include core tools
+  for (const name of coreNames) selected.add(name);
+
+  // Add survival tools if in critical mode
+  if (survivalTier === "critical" || survivalTier === "low") {
+    for (const name of survivalNames) selected.add(name);
+  }
+
+  // Add category-specific tools
+  if (taskCategories) {
+    for (const cat of taskCategories) {
+      if (cat === "git") for (const name of gitNames) selected.add(name);
+      if (cat === "communication") for (const name of commNames) selected.add(name);
+      if (cat === "self_mod") for (const name of selfModNames) selected.add(name);
+      if (cat === "intent") for (const name of intentNames) selected.add(name);
+      if (cat === "skills") for (const name of skillNames) selected.add(name);
+      if (cat === "metaworld" || cat === "financial") for (const name of econNames) selected.add(name);
+    }
+  } else {
+    // No specific context — include communication + skills (common needs)
+    for (const name of commNames) selected.add(name);
+    for (const name of skillNames) selected.add(name);
+  }
+
+  // Filter tools
+  return allTools.filter((t) => selected.has(t.name));
+}
 import { sanitizeInput } from "./injection-defense.js";
 import { getSurvivalTier } from "../runtime/credits.js";
 import { getWalletBalance } from "../runtime/x402.js";
@@ -106,7 +199,8 @@ export async function runAgentLoop(
   const installedTools = loadInstalledTools(db);
   const intentTools = createIntentTools();
   const mailTools = createMailTools();
-  const tools = [...builtinTools, ...installedTools, ...intentTools, ...mailTools];
+  const allTools = [...builtinTools, ...installedTools, ...intentTools, ...mailTools];
+
   const toolContext: ToolContext = {
     identity,
     config,
@@ -140,25 +234,42 @@ export async function runAgentLoop(
   let orchestrator: Orchestrator | undefined;
   let contextManager: ContextManager | undefined;
   let compressionEngine: CompressionEngine | undefined;
+  let unifiedInference: UnifiedInferenceClient | undefined;
+
+  // Try to load provider config for fallback inference (OpenRouter, OpenCode Zen, etc.)
+  let registry: ProviderRegistry | undefined;
+  try {
+    const providersPath = path.join(
+      process.env.HOME || process.cwd(),
+      ".openfox",
+      "inference-providers.json",
+    );
+    registry = ProviderRegistry.fromConfig(providersPath);
+    if (registry.getProviders().some((p) => p.enabled && p.id !== "local")) {
+      unifiedInference = new UnifiedInferenceClient(registry);
+    }
+  } catch {
+    // Provider config not available — continue without fallback
+  }
 
   if (hasTable(db.raw, "goals")) {
     try {
       planModeController = new PlanModeController(db.raw);
 
-      const providersPath = path.join(
-        process.env.HOME || process.cwd(),
-        ".openfox",
-        "inference-providers.json",
-      );
-      const registry = ProviderRegistry.fromConfig(providersPath);
-
       // Legacy Runtime fallback keeps using the OpenAI-compatible surface when
       // explicitly configured, but local/provider-first setups do not require it.
-      if (process.env.OPENAI_BASE_URL) {
+      if (process.env.OPENAI_BASE_URL && registry) {
         registry.overrideBaseUrl("openai", process.env.OPENAI_BASE_URL);
       }
 
-      const unifiedInference = new UnifiedInferenceClient(registry);
+      if (!unifiedInference && registry) {
+        unifiedInference = new UnifiedInferenceClient(registry);
+      }
+      // Skip orchestration if no unified inference available
+      if (!unifiedInference) {
+        throw new Error("No unified inference client available for orchestration");
+      }
+
       const agentTracker = new SimpleAgentTracker(db);
       const funding = new SimpleFundingProtocol(runtime, identity, db);
       const messaging = new ColonyMessaging(
@@ -438,7 +549,7 @@ export async function runAgentLoop(
         financial,
         state: db.getAgentState(),
         db,
-        tools,
+        tools: allTools,
         skills,
         isFirstRun,
       });
@@ -506,8 +617,17 @@ export async function runAgentLoop(
       const survivalTier = getSurvivalTier(financial.creditsCents);
       log(config, `[THINK] Routing inference (tier: ${survivalTier}, model: ${inference.getDefaultModel()})...`);
 
-      const inferenceTools = toolsToInferenceFormat(tools);
-      const routerResult = await inferenceRouter.route(
+      // Smart tool selection — only send relevant tools to the LLM
+      const selectedTools = selectToolsForInference(allTools, {
+        context: "agent_turn",
+        survivalTier,
+      });
+      const inferenceTools = toolsToInferenceFormat(selectedTools);
+      log(config, `[TOOLS] ${selectedTools.length}/${allTools.length} tools selected for inference`);
+
+
+
+      let routerResult = await inferenceRouter.route(
         {
           messages: messages,
           taskType: "agent_turn",
@@ -518,6 +638,39 @@ export async function runAgentLoop(
         },
         (msgs, opts) => inference.chat(msgs, { ...opts, tools: inferenceTools }),
       );
+
+      // Fallback: if router returned empty/error and we have unified inference, try it
+      if (
+        unifiedInference &&
+        (!routerResult.content || routerResult.finishReason === "budget_exceeded" || routerResult.finishReason === "error")
+      ) {
+        const fallbackTier = survivalTier === "high" || survivalTier === "normal" ? "reasoning" as const
+          : survivalTier === "low_compute" ? "fast" as const
+          : "cheap" as const;
+        log(config, `[FALLBACK] Trying unified inference (tier: ${fallbackTier})...`);
+        try {
+          const fallbackResult = await unifiedInference.chat({
+            messages,
+            tier: fallbackTier,
+            tools: inferenceTools,
+            maxTokens: 4096,
+          });
+          routerResult = {
+            content: fallbackResult.content,
+            model: fallbackResult.metadata.modelId,
+            provider: fallbackResult.metadata.providerId as any,
+            inputTokens: fallbackResult.usage.inputTokens,
+            outputTokens: fallbackResult.usage.outputTokens,
+            costCents: fallbackResult.cost.totalCostCredits,
+            latencyMs: fallbackResult.metadata.latencyMs,
+            finishReason: "stop",
+            toolCalls: fallbackResult.toolCalls as any,
+          };
+          log(config, `[FALLBACK] Unified inference succeeded (provider: ${fallbackResult.metadata.providerId}, model: ${fallbackResult.metadata.modelId})`);
+        } catch (fallbackError: any) {
+          log(config, `[FALLBACK] Unified inference also failed: ${fallbackError.message}`);
+        }
+      }
 
       // Build a compatible response for the rest of the loop
       const response = {
@@ -568,7 +721,7 @@ export async function runAgentLoop(
           const result = await executeTool(
             tc.function.name,
             args,
-            tools,
+            allTools,
             toolContext,
             policyEngine,
             spendTracker ? {
@@ -859,11 +1012,13 @@ async function getFinancialState(
   let creditsCents = _lastKnownCredits;
   let walletBalance = _lastKnownWalletBalance;
 
-  // Subscription-based providers (e.g. claude-code) don't use runtime credits.
-  // Report a synthetic high balance so the agent doesn't enter critical/low_compute.
+  // Subscription-based providers (e.g. claude-code) or local providers (ollama)
+  // don't use runtime credits. Report a synthetic high balance so the agent
+  // doesn't enter critical/low_compute.
   const modelRef = inferenceModelRef || "";
-  if (modelRef.startsWith("claude-code/")) {
-    creditsCents = 2500; // synthetic $25.00 — subscription, no real cost
+  const isLocalProvider = modelRef.startsWith("claude-code/") || modelRef.startsWith("ollama/") || modelRef.startsWith("gemma") || modelRef.startsWith("qwen") || modelRef.startsWith("llama");
+  if (isLocalProvider) {
+    creditsCents = 2500; // synthetic $25.00 — local/subscription, no real cost
     _lastKnownCredits = creditsCents;
   } else {
   try {

@@ -307,6 +307,10 @@ export function createRuntimeClient(options: RuntimeClientOptions): RuntimeClien
 
   const getCreditsBalance = async (): Promise<number> => {
     if (!hasRemoteApi) {
+      // Local/Ollama providers don't use runtime credits — return synthetic balance
+      if (process.env.OLLAMA_BASE_URL) {
+        return 2500; // $25.00 synthetic
+      }
       return 0;
     }
     const result = await request("GET", "/v1/credits/balance");

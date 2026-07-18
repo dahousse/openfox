@@ -99,6 +99,7 @@ export function canRunInference(tier: SurvivalTier): boolean {
 export function getModelForTier(
   tier: SurvivalTier,
   defaultModel: string,
+  config?: { lowComputeModel?: string; criticalModel?: string },
 ): string {
   switch (tier) {
     case "high":
@@ -106,10 +107,10 @@ export function getModelForTier(
     case "normal":
       return defaultModel;
     case "low_compute":
-      return "gpt-5-mini";
+      return config?.lowComputeModel || "gpt-5-mini";
     case "critical":
-      return "gpt-5-mini";
+      return config?.criticalModel || config?.lowComputeModel || "gpt-5-mini";
     case "dead":
-      return "gpt-5-mini"; // Won't be used, but just in case
+      return config?.criticalModel || config?.lowComputeModel || "gpt-5-mini"; // Won't be used, but just in case
   }
 }

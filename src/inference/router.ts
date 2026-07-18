@@ -46,7 +46,36 @@ export class InferenceRouter {
     const { messages, taskType, tier, sessionId, turnId, tools } = request;
 
     // 1. Select model from routing matrix
-    const model = this.selectModel(tier, taskType);
+    let model = this.selectModel(tier, taskType);
+
+    // Fallback: if no model found in registry, check if there's a configured
+    // Ollama or provider model we can use directly
+    if (!model) {
+      const configuredModel = this.budget.config?.inferenceModel;
+      if (configuredModel) {
+        // Create a synthetic ModelEntry for the configured model
+        const providerHint = configuredModel.startsWith("ollama/") ? "ollama" : "openai";
+        const now = new Date().toISOString();
+        model = {
+          modelId: configuredModel,
+          provider: providerHint as any,
+          displayName: configuredModel,
+          tierMinimum: "dead" as any,
+          costPer1kInput: 0,
+          costPer1kOutput: 0,
+          maxTokens: 4096,
+          contextWindow: 8192,
+          supportsTools: true,
+          supportsVision: false,
+          parameterStyle: "max_tokens" as any,
+          enabled: true,
+          lastSeen: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+    }
+
     if (!model) {
       return {
         content: "",

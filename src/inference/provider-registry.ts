@@ -8,6 +8,7 @@ export interface ProviderConfig {
   name: string;
   baseUrl: string;
   apiKeyEnvVar: string;
+  apiKey?: string;
   models: ModelConfig[];
   maxRequestsPerMinute: number;
   maxTokensPerMinute: number;
@@ -489,6 +490,8 @@ export class ProviderRegistry {
   }
 
   private resolveApiKey(provider: ProviderConfig): string {
+    if (provider.apiKey) return provider.apiKey;
+
     const configured = process.env[provider.apiKeyEnvVar];
     if (typeof configured === "string" && configured.length > 0) {
       return configured;
@@ -587,6 +590,7 @@ function normalizeProviders(input: unknown): ProviderConfig[] {
       name: stringOr(candidate.name, fallback?.name ?? id),
       baseUrl: stringOr(candidate.baseUrl, fallback?.baseUrl ?? "https://api.openai.com/v1"),
       apiKeyEnvVar: stringOr(candidate.apiKeyEnvVar, fallback?.apiKeyEnvVar ?? "OPENAI_API_KEY"),
+      apiKey: candidate.apiKey && typeof candidate.apiKey === "string" && candidate.apiKey.length > 0 ? candidate.apiKey : undefined,
       models,
       maxRequestsPerMinute: numberOr(candidate.maxRequestsPerMinute, fallback?.maxRequestsPerMinute ?? 600),
       maxTokensPerMinute: numberOr(candidate.maxTokensPerMinute, fallback?.maxTokensPerMinute ?? 200000),

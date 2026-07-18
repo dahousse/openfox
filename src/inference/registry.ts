@@ -83,7 +83,12 @@ export class ModelRegistry {
    * Get a single model by ID.
    */
   get(modelId: string): ModelEntry | undefined {
-    const row = modelRegistryGet(this.db, modelId);
+    let row = modelRegistryGet(this.db, modelId);
+    // Handle "provider/model" format (e.g. "ollama/gemma4:e4b" → "gemma4:e4b")
+    if (!row && modelId.includes("/")) {
+      const bareId = modelId.split("/").pop()!;
+      row = modelRegistryGet(this.db, bareId);
+    }
     return row ? this.rowToEntry(row) : undefined;
   }
 
